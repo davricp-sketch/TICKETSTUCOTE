@@ -59,6 +59,7 @@ local DefaultSettings = {
  ESP_Color = {150, 152, 160}, 
  ESP_ColorName = "Gray",
  WeaponESP_Enabled = true,
+ WeaponImageESP_Enabled = false, -- ESP de armas con imágenes
  AimZoomOut_Enabled = false, -- Zoom Out al apuntar (FOV dinámico)
  AimZoomOut_FOV = 105,      -- FOV de la cámara mientras apuntas a un objetivo
  Show_Health = true, 
@@ -97,8 +98,7 @@ local DefaultSettings = {
  Tracers_Enabled = true,
  Bullet_ColorName = "Rainbow", -- "Rainbow" = cambia de color en cada disparo | o el nombre de un color
  Bullet_Color = {255, 40, 60},   -- color fijo (se usa cuando Bullet_ColorName no es Rainbow)
- ServerFeed_URL = "https://boblox-script.com/block-spin/items-snipe" -- link desde donde la pestaña Servers lee la lista de servidores
-}
+ }
 
 local Settings = {}
 
@@ -133,7 +133,6 @@ Settings.NameCover_Size = nil -- Name Cover ahora tiene 2 perfiles (Aim / Idle)
 Settings.NameCover_Height = nil
 if type(Settings.Bullet_Color) ~= "table" or #Settings.Bullet_Color < 3 then Settings.Bullet_Color = {255, 40, 60} end
 if type(Settings.Bullet_ColorName) ~= "string" then Settings.Bullet_ColorName = "Rainbow" end
-if type(Settings.ServerFeed_URL) ~= "string" then Settings.ServerFeed_URL = "https://boblox-script.com/block-spin/items-snipe" end
 if Settings.WallCheck_Enabled == nil then Settings.WallCheck_Enabled = false end
 -- Super Velocidad del auto: la velocidad por defecto subió (la vieja era 65) y el carro subterráneo nunca arranca encendido
 if tonumber(Settings.CarSpeed_Percent) == nil or Settings.CarSpeed_Percent == 65 then Settings.CarSpeed_Percent = 90 end
@@ -1285,6 +1284,126 @@ local function StartWeaponESP()
 end
 
 -- ============================================================
+-- ESP DE ARMAS CON IMÁGENES: encima de la cabeza del rival, la foto del arma que tiene EQUIPADA.
+-- Usa la misma detección de nombres del Weapon ESP (incluye armas cuyo nombre es un número). Se activa en la pestaña ESP.
+-- ============================================================
+local WeaponImageIds = {
+ mp5 = "73572504093477", ak47 = "115396976357392", p226 = "139829269456609", draco = "114827738390739",
+ doublebarrel = "107909469982223", pumpkinlauncher = "134270548901471", tacticalshovel = "132465715652314",
+ saffnow = "136759456291681", g3 = "125236397168957", remintong = "131113188368844", remington = "131113188368844",
+ c9 = "81762302003727", metalbat = "140262558490185", tacticalknife = "74429226407243", uzi = "85164127754144",
+ wrench = "86413854869486", tacticalaxe = "122904366980256", fyingpan = "122017043227514", fryingpan = "122017043227514",
+ flyingpan = "122017043227514", anaconda = "88461893153078", m249 = "91326220499240", ametralladora = "91326220499240",
+ machinegun = "91326220499240", butcherknife = "117429451271099", barbedbat = "115837203897396", axe = "72293579913994",
+ sledgehammer = "81703456636939", crossbow = "139534744308780", combataxe = "89626489147507",
+ huntingrifle = "106303221878107", pupleshovel = "139304148029652", purpleshovel = "139304148029652",
+ epicshovel = "139304148029652", m24 = "109068962002337", machete = "102198628199668", switchblade = "117644369825651",
+}
+local WeaponImageKeysByLength = {}
+for k in pairs(WeaponImageIds) do WeaponImageKeysByLength[#WeaponImageKeysByLength + 1] = k end
+table.sort(WeaponImageKeysByLength, function(a, b) return #a > #b end)
+local WeaponImageSize = IsTouchDevice and 24 or 30 -- pequeñas pero se alcanzan a ver
+
+local function WeaponImageIdFor(tool)
+ local names = { tool.Name }
+ if tonumber(tool.Name) then
+  local handle = tool:FindFirstChild("Handle")
+  local mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
+  if mesh and WeaponToolNamesCache[mesh.MeshId] then names[1] = WeaponToolNamesCache[mesh.MeshId] end
+ end
+ for _, attr in ipairs({"DisplayName", "WeaponName", "ItemName"}) do
+  local v = tool:GetAttribute(attr)
+  if type(v) == "string" then names[#names + 1] = v end
+ end
+ for _, nm in ipairs(names) do
+  local key = (tostring(nm):lower():gsub("[^%w]", ""))
+  if WeaponImageIds[key] then return WeaponImageIds[key] end
+ end
+ for _, nm in ipairs(names) do
+  local key = (tostring(nm):lower():gsub("[^%w]", ""))
+  for _, k in ipairs(WeaponImageKeysByLength) do
+   if #k >= 5 and key:find(k, 1, true) then return WeaponImageIds[k] end
+  end
+ end
+ return nil
+end
+
+local function GetWeaponImageTag(head)
+ local tag = head:FindFirstChild("DVDR_WeaponImg")
+ if tag then return tag end
+ tag = Instance.new("BillboardGui")
+ tag.Name = "DVDR_WeaponImg"
+ tag.Size = UDim2.fromOffset(WeaponImageSize, WeaponImageSize)
+ tag.StudsOffsetWorldSpace = Vector3.new(0, 3.6, 0) -- encima de la cabeza (y del nombre)
+ tag.AlwaysOnTop = true
+ tag.LightInfluence = 0
+ tag.Enabled = false
+ tag.Parent = head
+ local icon = Instance.new("ImageLabel")
+ icon.Name = "Icon"
+ icon.Size = UDim2.new(1, 0, 1, 0)
+ icon.BackgroundTransparency = 1
+ icon.ScaleType = Enum.ScaleType.Fit
+ icon.Image = ""
+ icon.Parent = tag
+ return tag
+end
+
+local function ClearAllWeaponImages()
+ for _, player in ipairs(Players:GetPlayers()) do
+  local head = player.Character and player.Character:FindFirstChild("Head")
+  local tag = head and head:FindFirstChild("DVDR_WeaponImg")
+  if tag then pcall(function() tag:Destroy() end) end
+ end
+end
+
+local function UpdateWeaponImage(player)
+ local char = player.Character
+ local hum = char and char:FindFirstChildOfClass("Humanoid")
+ local head = char and char:FindFirstChild("Head")
+ if not (char and hum and head and hum.Health > 0) then
+  local old = head and head:FindFirstChild("DVDR_WeaponImg")
+  if old then old.Enabled = false end
+  return
+ end
+ local tool = char:FindFirstChildOfClass("Tool")
+ local id = tool and WeaponImageIdFor(tool)
+ if not id then
+  local old = head:FindFirstChild("DVDR_WeaponImg")
+  if old then old.Enabled = false end
+  return
+ end
+ local tag = GetWeaponImageTag(head)
+ local icon = tag:FindFirstChild("Icon")
+ local want = "rbxassetid://" .. id
+ if icon and icon.Image ~= want then icon.Image = want end
+ tag.Enabled = true
+end
+
+local function StartWeaponImageESP()
+ task.spawn(function()
+  local wasEnabled = false
+  while not HubUnloaded do
+   if Settings.WeaponImageESP_Enabled then
+    if not WeaponCacheBuilt then task.spawn(function() pcall(BuildWeaponToolCache) end) end
+    for i, player in ipairs(Players:GetPlayers()) do
+     if player ~= LocalPlayer then
+      pcall(UpdateWeaponImage, player)
+      if i % 6 == 0 then task.wait() end
+     end
+    end
+    wasEnabled = true
+   elseif wasEnabled then
+    ClearAllWeaponImages()
+    wasEnabled = false
+   end
+   task.wait(0.3)
+  end
+  ClearAllWeaponImages()
+ end)
+end
+
+-- ============================================================
 -- LISTA DE ARMAS DEL SERVIDOR: a la izquierda de la pantalla, los jugadores más cercanos con las armas que
 -- cargan. Usa EXACTAMENTE los mismos datos del Weapon ESP (mismas armas, nombres y colores de rareza que ves
 -- sobre los jugadores), así que va junto con él: necesita Weapon ESP activo. Se actualiza 2 veces por segundo.
@@ -2081,7 +2200,7 @@ local function StartMainScript()
  -- tamaño de las pestañas: en PC se estiran para llenar toda la barra izquierda (11 pestañas)
  local TabH, TabTextSize = 26, 10
  if not IsTouchDevice and not IsCompactMenu then
-  TabH = math.max(26, math.floor((MenuHeight - 58 - 45 - 10 - 30) / 11))
+  TabH = math.max(26, math.floor((MenuHeight - 58 - 45 - 10 - 27) / 10))
   TabTextSize = 12
  end
  MenuFrame.Size = UDim2.new(0, 0, 0, 0)
@@ -3778,6 +3897,24 @@ local function StartMainScript()
  ShowNotification("WEAPON ESP", Settings.WeaponESP_Enabled and "Player weapons visible." or "Player weapons hidden.")
  end)
 
+ local weaponImgBtn = Instance.new("TextButton")
+ weaponImgBtn.Size = UDim2.new(1, 0, 0, 34)
+ weaponImgBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
+ weaponImgBtn.BackgroundTransparency = 0.05
+ weaponImgBtn.TextColor3 = Settings.WeaponImageESP_Enabled and Color3.fromRGB(205, 208, 214) or Color3.fromRGB(140, 142, 150)
+ weaponImgBtn.Text = "Weapon Image ESP: " .. (Settings.WeaponImageESP_Enabled and "ON" or "OFF")
+ weaponImgBtn.TextSize = 10
+ weaponImgBtn.Font = Enum.Font.Gotham
+ weaponImgBtn.Parent = c
+ Instance.new("UICorner", weaponImgBtn).CornerRadius = UDim.new(0, 12)
+
+ weaponImgBtn.MouseButton1Click:Connect(function()
+ Settings.WeaponImageESP_Enabled = not Settings.WeaponImageESP_Enabled
+ weaponImgBtn.TextColor3 = Settings.WeaponImageESP_Enabled and Color3.fromRGB(205, 208, 214) or Color3.fromRGB(140, 142, 150)
+ weaponImgBtn.Text = "Weapon Image ESP: " .. (Settings.WeaponImageESP_Enabled and "ON" or "OFF")
+ ShowNotification("WEAPON IMAGE ESP", Settings.WeaponImageESP_Enabled and "Weapon pictures shown above players." or "Weapon pictures hidden.")
+ end)
+
  local espToggleBtn = Instance.new("TextButton")
  espToggleBtn.Size = UDim2.new(1, 0, 0, 34)
  espToggleBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
@@ -4305,265 +4442,6 @@ local function StartMainScript()
  end
 
 
- -- PESTAÑA: SERVERS (unirte con un ID + lista de servidores leída desde una página/API)
- local function LoadServerTab()
- local c = CreateContainer()
- c.CanvasSize = UDim2.new(0, 0, 0, 0)
- c.AutomaticCanvasSize = Enum.AutomaticSize.Y
- local TeleportService = game:GetService("TeleportService")
- local UUID_PAT = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
- local function isId(s)
-  return type(s) == "string" and s:match("^" .. UUID_PAT .. "$") ~= nil
- end
-
- -- Saca los Server IDs de lo que devuelva la fuente: JSON (con el nombre/rareza del item si viene) o texto/HTML suelto.
- local function extractServers(body, out, seen)
-  local function add(id, label)
-   if seen[id] or #out >= 40 then return end
-   seen[id] = true
-   out[#out + 1] = { id = id, label = label or "" }
-  end
-  local okj, data = pcall(function() return HttpService:JSONDecode(body) end)
-  if okj and type(data) == "table" then
-   local function walk(t, depth)
-    if depth > 6 then return end
-    local ids, labels = {}, {}
-    for k, v in pairs(t) do
-     if type(k) == "string" and isId(k) then ids[#ids + 1] = k end
-     if isId(v) then
-      ids[#ids + 1] = v
-     elseif type(v) == "string" and v ~= "" and #v <= 40 then
-      labels[#labels + 1] = v
-     end
-    end
-    table.sort(labels)
-    local label = table.concat(labels, " • ", 1, math.min(#labels, 3))
-    for _, id in ipairs(ids) do add(id, label) end
-    for _, v in pairs(t) do
-     if type(v) == "table" then walk(v, depth + 1) end
-    end
-   end
-   walk(data, 0)
-  else
-   for id in tostring(body):gmatch(UUID_PAT) do add(id, "") end
-  end
- end
-
- local function mkLabel(text, color, h)
-  local l = Instance.new("TextLabel")
-  l.Size = UDim2.new(1, 0, 0, h or 14)
-  l.BackgroundTransparency = 1
-  l.Text = text
-  l.TextColor3 = color or Color3.fromRGB(140, 142, 150)
-  l.TextSize = 10
-  l.Font = Enum.Font.Gotham
-  l.TextXAlignment = Enum.TextXAlignment.Left
-  l.TextYAlignment = Enum.TextYAlignment.Top
-  l.TextWrapped = true
-  l.Parent = c
-  return l
- end
- local function mkBox(placeholder, text)
-  local b = Instance.new("TextBox")
-  b.Size = UDim2.new(1, 0, 0, 34)
-  b.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
-  b.BackgroundTransparency = 0.05
-  b.TextColor3 = Color3.fromRGB(205, 208, 214)
-  b.PlaceholderText = placeholder
-  b.PlaceholderColor3 = Color3.fromRGB(120, 122, 130)
-  b.Text = text or ""
-  b.ClearTextOnFocus = false
-  b.TextTruncate = Enum.TextTruncate.AtEnd
-  b.TextSize = 10
-  b.Font = Enum.Font.Code
-  b.Parent = c
-  Instance.new("UICorner", b).CornerRadius = UDim.new(0, 12)
-  local st = Instance.new("UIStroke")
-  st.Color = Color3.fromRGB(205, 208, 214)
-  st.Thickness = 1
-  st.Transparency = 0.75
-  st.Parent = b
-  return b
- end
- local function mkBtn(text)
-  local b = Instance.new("TextButton")
-  b.Size = UDim2.new(1, 0, 0, 34)
-  b.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
-  b.BackgroundTransparency = 0.05
-  b.TextColor3 = Color3.fromRGB(205, 208, 214)
-  b.Text = text
-  b.TextSize = 10
-  b.Font = Enum.Font.GothamBold
-  b.Parent = c
-  Instance.new("UICorner", b).CornerRadius = UDim.new(0, 12)
-  return b
- end
- local function copyText(s)
-  local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
-  return typeof(clip) == "function" and pcall(clip, s)
- end
-
- -- ===== unirte con un Server ID =====
- mkLabel("• SERVERS", Color3.fromRGB(190, 192, 200)).Font = Enum.Font.GothamBold
- mkLabel("Paste the Server ID (Job ID) of this same game and join it")
- local idBox = mkBox("Server ID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)")
-
- local joining = false
- local function joinServer(id)
-  if joining then return end
-  id = tostring(id or ""):gsub("%s+", "")
-  if id == "" then
-   local getclip = getclipboard or fromclipboard
-   if typeof(getclip) == "function" then
-    local okc, clipText = pcall(getclip)
-    if okc and type(clipText) == "string" then id = clipText:gsub("%s+", "") idBox.Text = id end
-   end
-  end
-  if id == "" then ShowNotification("SERVERS", "Type or paste a Server ID first.") return end
-  if not isId(id) then ShowNotification("SERVERS", "That doesn't look like a Server ID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).") return end
-  if id == game.JobId then ShowNotification("SERVERS", "You are already in that server.") return end
-  joining = true
-  ShowNotification("SERVERS", "Joining server...")
-  local ok, err = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, id, LocalPlayer) end)
-  if not ok then ShowNotification("SERVERS", "Could not teleport: " .. tostring(err)) end
-  task.delay(8, function() joining = false end)
- end
-
- local joinBtn = mkBtn("Join Server")
- joinBtn.MouseButton1Click:Connect(function() joinServer(idBox.Text) end)
- local copyBtn = mkBtn("Copy Current Server ID")
- copyBtn.MouseButton1Click:Connect(function()
-  ShowNotification("SERVER ID", copyText(game.JobId) and "Current server ID copied." or ("Server ID: " .. game.JobId))
- end)
-
- -- ===== lista de servidores leída desde una página / API / WebSocket =====
- mkLabel("• LIVE SERVER LIST", Color3.fromRGB(190, 192, 200)).Font = Enum.Font.GothamBold
- mkLabel("The hub opens the link in the background (no browser) and lists the Server IDs it finds. Works with pages, JSON APIs and ws:// links.", nil, 38)
- local urlBox = mkBox("Data URL (https://... or wss://...)", tostring(Settings.ServerFeed_URL or ""))
- local fetchBtn = mkBtn("Fetch Server List")
- local statusL = mkLabel("Press Fetch to load the list.", Color3.fromRGB(190, 192, 200), 40)
-
- local holder = Instance.new("Frame")
- holder.Size = UDim2.new(1, 0, 0, 0)
- holder.AutomaticSize = Enum.AutomaticSize.Y
- holder.BackgroundTransparency = 1
- holder.Parent = c
- local hl = Instance.new("UIListLayout")
- hl.SortOrder = Enum.SortOrder.LayoutOrder
- hl.Padding = UDim.new(0, 6)
- hl.Parent = holder
-
- local function render(list)
-  for _, ch in ipairs(holder:GetChildren()) do
-   if ch:IsA("Frame") then ch:Destroy() end
-  end
-  for i, e in ipairs(list) do
-   local row = Instance.new("Frame")
-   row.Size = UDim2.new(1, 0, 0, 32)
-   row.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
-   row.BackgroundTransparency = 0.05
-   row.LayoutOrder = i
-   row.Parent = holder
-   Instance.new("UICorner", row).CornerRadius = UDim.new(0, 10)
-   local rs = Instance.new("UIStroke")
-   rs.Color = Color3.fromRGB(205, 208, 214)
-   rs.Transparency = 0.8
-   rs.Parent = row
-   local lbl = Instance.new("TextLabel")
-   lbl.Position = UDim2.new(0, 10, 0, 0)
-   lbl.Size = UDim2.new(1, -124, 1, 0)
-   lbl.BackgroundTransparency = 1
-   lbl.Text = (e.label ~= "" and e.label or "Server") .. "  ·  " .. e.id:sub(1, 8) .. "…"
-   lbl.TextColor3 = Color3.fromRGB(235, 236, 240)
-   lbl.TextSize = 10
-   lbl.Font = Enum.Font.Gotham
-   lbl.TextXAlignment = Enum.TextXAlignment.Left
-   lbl.TextTruncate = Enum.TextTruncate.AtEnd
-   lbl.Parent = row
-   local function rowBtn(text, x)
-    local b = Instance.new("TextButton")
-    b.AnchorPoint = Vector2.new(1, 0.5)
-    b.Position = UDim2.new(1, x, 0.5, 0)
-    b.Size = UDim2.fromOffset(50, 22)
-    b.BackgroundColor3 = Color3.fromRGB(205, 208, 214)
-    b.TextColor3 = Color3.fromRGB(10, 10, 12)
-    b.Text = text
-    b.TextSize = 9
-    b.Font = Enum.Font.GothamBold
-    b.Parent = row
-    Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
-    return b
-   end
-   rowBtn("Copy", -60).MouseButton1Click:Connect(function()
-    idBox.Text = e.id
-    ShowNotification("SERVER ID", copyText(e.id) and "Server ID copied." or ("Server ID: " .. e.id))
-   end)
-   rowBtn("Join", -6).MouseButton1Click:Connect(function() joinServer(e.id) end)
-  end
- end
-
- local function httpFetch(url)
-  local req = (syn and syn.request) or (http and http.request) or http_request or request or (fluxus and fluxus.request)
-  if type(req) == "function" then
-   local ok, res = pcall(req, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "Mozilla/5.0", ["Accept"] = "application/json, text/html, */*" } })
-   if ok and type(res) == "table" then
-    local code = tonumber(res.StatusCode) or 0
-    if code >= 400 then return nil, "The site answered with error " .. code .. "." end
-    return res.Body
-   end
-  end
-  local ok, body = pcall(function() return game:HttpGet(url) end)
-  if ok and type(body) == "string" then return body end
-  return nil, "Could not open the link (blocked, offline, or your executor has no HTTP function)."
- end
-
- local function wsCollect(url, seconds)
-  local WS = WebSocket or (syn and syn.websocket)
-  if not (WS and WS.connect) then return nil, "Your executor has no WebSocket support." end
-  local ok, sock = pcall(WS.connect, url)
-  if not ok or not sock then return nil, "Could not connect to the WebSocket." end
-  local msgs = {}
-  pcall(function() sock.OnMessage:Connect(function(m) msgs[#msgs + 1] = tostring(m) end) end)
-  task.wait(seconds)
-  pcall(function() sock:Close() end)
-  return msgs
- end
-
- local fetching = false
- fetchBtn.MouseButton1Click:Connect(function()
-  if fetching then return end
-  local url = (tostring(urlBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-  if url == "" then statusL.Text = "Paste the data URL first." return end
-  Settings.ServerFeed_URL = url
-  fetching = true
-  statusL.Text = "Loading..."
-  task.spawn(function()
-   local out, seen, errMsg = {}, {}, nil
-   if url:lower():match("^wss?://") then
-    local msgs, e = wsCollect(url, 6)
-    if msgs then
-     for _, m in ipairs(msgs) do extractServers(m, out, seen) end
-    else
-     errMsg = e
-    end
-   else
-    local body, e = httpFetch(url)
-    if body then extractServers(body, out, seen) else errMsg = e end
-   end
-   fetching = false
-   if not c.Parent then return end -- cambiaste de pestaña mientras cargaba
-   pcall(render, out)
-   if errMsg then
-    statusL.Text = errMsg
-   elseif #out == 0 then
-    statusL.Text = "No Server IDs found in that link. Some pages (like live-item pages) load their list with JavaScript, so the ID isn't in the page itself: use the link of the real data source (API or WebSocket)."
-   else
-    statusL.Text = #out .. " server(s) found. Copy puts the ID in your clipboard, Join teleports you."
-   end
-  end)
- end)
- end
-
  -- PESTAÑA: CAR (carro subterráneo + super velocidad)
  local function LoadCarTab()
  local c = CreateContainer()
@@ -5041,10 +4919,9 @@ local function StartMainScript()
  CreateTabButton("Name Cover", PK.Skinned(LoadNameCoverTab), 5)
  CreateTabButton("FOV", PK.Skinned(LoadFOVTab), 6)
  CreateTabButton("Car", PK.Skinned(LoadCarTab), 7)
- CreateTabButton("Servers", PK.Skinned(LoadServerTab), 8)
- CreateTabButton("Discord", CopyDiscordLink, 9, true)
- CreateTabButton("Save/Load", PK.Skinned(PK.ShareTab), 10)
- CreateTabButton("Config", PK.Skinned(LoadConfigTab), 11)
+ CreateTabButton("Discord", CopyDiscordLink, 8, true)
+ CreateTabButton("Save/Load", PK.Skinned(PK.ShareTab), 9)
+ CreateTabButton("Config", PK.Skinned(LoadConfigTab), 10)
 
  PK.Skinned(LoadGeneralTab)()
 
@@ -5157,6 +5034,7 @@ local function StartMainScript()
   end
  end)
  StartWeaponESP()
+ StartWeaponImageESP()
  if Settings.InstantMaxSpeed then VMAX.start() end
  end)
 
