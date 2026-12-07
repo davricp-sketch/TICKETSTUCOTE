@@ -298,6 +298,7 @@ local function CreateMobileControls()
  panel.BackgroundTransparency = 0.24
  panel.BorderSizePixel = 0
  panel.Parent = MobileControlsGui
+ if IsTouchDevice then local _s = Instance.new("UIScale") _s.Scale = 0.8 _s.Parent = panel end
  Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 16)
  local panelStroke = Instance.new("UIStroke")
  panelStroke.Color = Color3.fromRGB(205, 208, 214)
@@ -398,6 +399,7 @@ ShowNotification = function(messageText, subText)
  notifFrame.BackgroundTransparency = 0.05
  notifFrame.BorderSizePixel = 0
  notifFrame.Parent = NotifGui
+ if IsTouchDevice then local _s = Instance.new("UIScale") _s.Scale = 0.8 _s.Parent = notifFrame end
  Instance.new("UICorner", notifFrame).CornerRadius = UDim.new(0, 12)
 
  local stroke = Instance.new("UIStroke")
@@ -479,6 +481,8 @@ local function MakeDraggable(guiFrame, dragHandle)
  if HubUnloaded then return end
  if input == dragInput and dragging then
  local delta = input.Position - dragStart
+ local dragScale = guiFrame:FindFirstChildOfClass("UIScale")
+ if dragScale and dragScale.Scale > 0 then delta = delta / dragScale.Scale end
  guiFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
  end
  end)
@@ -1295,6 +1299,7 @@ do
  holder.AutomaticSize = Enum.AutomaticSize.Y
  holder.BackgroundTransparency = 1
  holder.Parent = wlGui
+ if IsTouchDevice then local _s = Instance.new("UIScale") _s.Scale = 0.75 _s.Parent = holder end
  local hl = Instance.new("UIListLayout")
  hl.Padding = UDim.new(0, 5)
  hl.SortOrder = Enum.SortOrder.LayoutOrder
@@ -1763,6 +1768,7 @@ local function StartMainScript()
   root.BorderSizePixel = 0
   root.Visible = false
   root.Parent = gui
+  if IsTouchDevice then local _s = Instance.new("UIScale") _s.Scale = 0.75 _s.Parent = root end
   local rootCorner = Instance.new("UICorner")
   rootCorner.CornerRadius = UDim.new(1, 0)
   rootCorner.Parent = root
@@ -2053,9 +2059,13 @@ local function StartMainScript()
  local MenuHeight = IsCompactMenu and math.max(300, math.min(420, math.floor(viewportForMenu.Y * 0.72))) or 420
  local SidebarWidth = IsCompactMenu and 84 or 118
  if IsTouchDevice then -- celular: menú más chico
-  MenuWidth = math.clamp(math.floor(viewportForMenu.X * 0.62), 270, 440)
-  MenuHeight = math.clamp(math.floor(viewportForMenu.Y * 0.66), 230, 320)
-  SidebarWidth = 74
+  local menuS = 0.8 -- todo el menú se dibuja al 80% (más compacto en celular)
+  local menuUI = Instance.new("UIScale")
+  menuUI.Scale = menuS
+  menuUI.Parent = MenuFrame
+  MenuWidth = math.floor(math.clamp(viewportForMenu.X * 0.58, 250, 420) / menuS)
+  MenuHeight = math.floor(math.clamp(viewportForMenu.Y * 0.62, 210, 300) / menuS)
+  SidebarWidth = 72
  end
  if not IsTouchDevice and not IsCompactMenu then -- teclado/PC: menú más grande
   MenuWidth = math.min(640, math.floor(viewportForMenu.X * 0.90))
@@ -4933,8 +4943,8 @@ local function StartMainScript()
   mb.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
   mb.BackgroundTransparency = 0.05
   mb.TextColor3 = Color3.fromRGB(205, 208, 214)
-  mb.Text = "–"
-  mb.TextSize = 20
+  mb.Text = "×"
+  mb.TextSize = 22
   mb.Font = Enum.Font.GothamBold
   mb.AutoButtonColor = true
   mb.ZIndex = 5
@@ -4961,7 +4971,7 @@ local function StartMainScript()
    end
   end
   mb.MouseButton1Click:Connect(function()
-   PK.SetMinimized(not minimized, true)
+   PK.ToggleMenu() -- cierra el menú (se vuelve a abrir con el logo)
   end)
  end
 
