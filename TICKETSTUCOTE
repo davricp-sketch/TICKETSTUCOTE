@@ -166,6 +166,8 @@ end
 -- Saved custom bindings are kept as long as they differ from the PC defaults.
 local IsTouchDevice = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 local IsGamepadOnlyDevice = UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled and not UserInputService.TouchEnabled
+-- celular: el radar viene apagado por defecto (una sola vez, para configs viejas)
+if IsTouchDevice and Settings.DVDR_V7 ~= true then Settings.DVDR_V7 = true Settings.Radar_Enabled = false end
 pcall(function()
  local lastInput = UserInputService:GetLastInputType()
  if tostring(lastInput):find("Gamepad") then IsGamepadOnlyDevice = true end
@@ -646,6 +648,10 @@ end
 -- lo que estás pidiendo: acelerador (-1 reversa .. 1 adelante) y volante (-1 izquierda .. 1 derecha). NO usa la cámara.
 VMAX.getInput = function(seat)
  local U = UserInputService
+ local vj = VMAX.vjoy
+ if vj and UM.active and vj.Magnitude > 0.12 then
+  return math.clamp(vj.Y, -1, 1), math.clamp(vj.X, -1, 1), "joystick virtual"
+ end
  if not U:GetFocusedTextBox() then
   local f = U:IsKeyDown(Enum.KeyCode.W) or U:IsKeyDown(Enum.KeyCode.Up)
   local b = U:IsKeyDown(Enum.KeyCode.S) or U:IsKeyDown(Enum.KeyCode.Down)
@@ -952,7 +958,7 @@ local function UnloadScript(reason)
  local guiNames = {
   DVDRKeyGUI = true, DVDRWelcomeGUI = true, DVDRWhitelistMenu = true,
   DVDRCircleGUI = true, DVDRTargetGUI = true, DVDRAimLineGUI = true, DVDRWeaponListGUI = true, DVDRNameCoverGUI = true,
-  DVDRNotificationGUI = true, DVDRMobileControls = true, DVDRUnderBtnGUI = true, DVDRRadarGUI = true
+  DVDRNotificationGUI = true, DVDRMobileControls = true, DVDRUnderBtnGUI = true, DVDRUnderJoyGUI = true, DVDRRadarGUI = true
  }
  for _, container in ipairs({PlayerGui, RealPlayerGui}) do
   if container then
@@ -4714,6 +4720,7 @@ local function StartMainScript()
  ResetToDefaultSettings()
  pcall(UM.disable) -- el carro subterráneo vuelve a OFF
  pcall(VMAX.stop)
+ if IsTouchDevice then Settings.Radar_Enabled = false end -- celular: radar apagado por defecto
  if IsGamepadOnlyDevice then
   Settings.AimKey = "Enum.KeyCode.ButtonL2"
   Settings.LockKey = "Enum.KeyCode.DPadRight"
@@ -5177,6 +5184,80 @@ local function StartMainScript()
 
 
  -- ===== CARRO SUBTERRÁNEO: tecla (C por defecto) / cruceta abajo (control) / botón con foto (celular) =====
+
+ -- ===== CELULAR: joystick virtual abajo a la izquierda, solo con el carro subterráneo activo =====
+ -- Va por encima (DisplayOrder alto) de cualquier volante o botones del juego y maneja el carro (Super Speed).
+ if IsTouchDevice then
+  pcall(function()
+   local jg = Instance.new("ScreenGui")
+   jg.Name = "DVDRUnderJoyGUI"
+   jg.ResetOnSpawn = false
+   jg.IgnoreGuiInset = false
+   jg.DisplayOrder = 100
+   jg.Enabled = false
+   jg.Parent = PlayerGui
+   local BASE, KNOB = 116, 48
+   local jbase = Instance.new("Frame")
+   jbase.Name = "JoyBase"
+   jbase.AnchorPoint = Vector2.new(0, 1)
+   jbase.Position = UDim2.new(0, 26, 1, -26)
+   jbase.Size = UDim2.fromOffset(BASE, BASE)
+   jbase.BackgroundColor3 = Color3.fromRGB(8, 8, 10)
+   jbase.BackgroundTransparency = 0.3
+   jbase.Active = true -- se come el toque: nada de abajo (volante del juego) lo recibe
+   jbase.ZIndex = 10
+   jbase.Parent = jg
+   Instance.new("UICorner", jbase).CornerRadius = UDim.new(1, 0)
+   local jst = Instance.new("UIStroke")
+   jst.Color = Color3.fromRGB(205, 208, 214)
+   jst.Thickness = 2
+   jst.Transparency = 0.3
+   jst.Parent = jbase
+   local knob = Instance.new("Frame")
+   knob.AnchorPoint = Vector2.new(0.5, 0.5)
+   knob.Position = UDim2.new(0.5, 0, 0.5, 0)
+   knob.Size = UDim2.fromOffset(KNOB, KNOB)
+   knob.BackgroundColor3 = Color3.fromRGB(205, 208, 214)
+   knob.BackgroundTransparency = 0.15
+   knob.ZIndex = 11
+   knob.Parent = jbase
+   Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+   local joyInput = nil
+   local function resetJoy()
+    joyInput = nil
+    knob.Position = UDim2.new(0.5, 0, 0.5, 0)
+    VMAX.vjoy = Vector2.zero
+   end
+   local function setFrom(pos)
+    local center = jbase.AbsolutePosition + jbase.AbsoluteSize / 2
+    local rad = jbase.AbsoluteSize.X / 2
+    local v = (Vector2.new(pos.X, pos.Y) - center) / rad
+    if v.Magnitude > 1 then v = v.Unit end
+    local reach = rad - KNOB / 2
+    knob.Position = UDim2.new(0.5, v.X * reach, 0.5, v.Y * reach)
+    VMAX.vjoy = Vector2.new(v.X, -v.Y) -- arriba = acelerar, derecha = girar a la derecha
+   end
+   jbase.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch and not joyInput then
+     joyInput = input
+     setFrom(input.Position)
+    end
+   end)
+   table.insert(Connections, UserInputService.InputChanged:Connect(function(input)
+    if joyInput and input == joyInput then setFrom(input.Position) end
+   end))
+   table.insert(Connections, UserInputService.InputEnded:Connect(function(input)
+    if joyInput and input == joyInput then resetJoy() end
+   end))
+   table.insert(Connections, RunService.Heartbeat:Connect(function()
+    local show = UM.active and not HubUnloaded
+    jg.Enabled = show and true or false
+    if not show and (joyInput or (VMAX.vjoy and VMAX.vjoy.Magnitude > 0)) then resetJoy() end
+   end))
+  end)
+ end
+
  Bridge.ToggleUnderground = function()
   if HubUnloaded then return end
   if UM.active then
