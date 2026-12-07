@@ -1,8 +1,32 @@
 --[===[
-    DVDR´s HUB V4 - ULTIMATE EDITION (OPTIMIZADO Y CORREGIDO) - SIN SEGURIDAD
+    DVDR´s HUB V4 - ULTIMATE EDITION (OPTIMIZADO Y CORREGIDO)
 ]===]
 
--- VERSIÓN SIN SEGURIDAD (PRUEBAS): sin portero, sin key y sin conexión al servidor.
+-- PORTERO DE SEGURIDAD: el HUB solo debe iniciarse desde el loader autorizado.
+-- El loader debe establecer getgenv().DVDR_USER_KEY antes de ejecutar este archivo.
+local __dvdrGateOk, __dvdrGateKey = pcall(function()
+    if type(getgenv) ~= "function" then return nil end
+    local shared = getgenv()
+    if type(shared) ~= "table" then return nil end
+    if type(shared.DVDR_USER_KEY) ~= "string" then return nil end
+    local key = shared.DVDR_USER_KEY:gsub("%s+", "")
+    if key == "" then return nil end
+    return key
+end)
+
+if not __dvdrGateOk or not __dvdrGateKey then
+    warn("╔══════════════════════════════════════════════╗")
+    warn("║          DVDR SECURITY PROTOCOL              ║")
+    warn("║       ⚠ UNAUTHORIZED EXECUTION ⚠             ║")
+    warn("╚══════════════════════════════════════════════╝")
+    warn("[DVDR SECURITY] Loader signature missing.")
+    warn("[DVDR SECURITY] Access denied. Terminating HUB.")
+    pcall(function()
+        local player = game:GetService("Players").LocalPlayer
+        if player then player:Kick("[DVDR SECURITY] Unauthorized execution.") end
+    end)
+    return
+end
 
 print("DVDR´s HUB V4: Inicializando version premium💤")
 
@@ -31,6 +55,10 @@ pcall(function()
     end
 end)
 
+local WORKER_URL = "https://curly-rain-9466.davricp.workers.dev/"
+-- Debe coincidir exactamente con DVDR_AUTH_SECRET configurado en tu Worker.
+local AUTH_TOKEN = "DVDR_HUB_V2_SECRET_PASS_2026"
+local KEY_FILE = "DVDR_SavedKey.txt"
 local CONFIG_FILE = "DVDR_ConfigV47.json"
 
 local MaxFrontAngle = 0.50 
@@ -54,12 +82,12 @@ local DefaultSettings = {
  VehicleAim_OffsetRight = 2.10,
  VehicleAim_OffsetUp = 2.15,
  -- Modo SMART: rival a pie -> Soft Aim, rival sentado en vehículo -> Aimbot (a la cabeza). Ambos a esta intensidad.
- Aim_Intensity = 50, -- una sola intensidad para Soft Aim y Aimbot
+ Aim_Intensity = 52, -- una sola intensidad para Soft Aim y Aimbot
  ESP_Enabled = true, 
  ESP_Color = {150, 152, 160}, 
  ESP_ColorName = "Gray",
  WeaponESP_Enabled = true,
- WeaponImageESP_Enabled = false, -- ESP de armas con imágenes
+ WeaponImageESP_Enabled = true, -- ESP de armas con imágenes
  AimZoomOut_Enabled = false, -- Zoom Out al apuntar (FOV dinámico)
  AimZoomOut_FOV = 105,      -- FOV de la cámara mientras apuntas a un objetivo
  Show_Health = true, 
@@ -202,6 +230,8 @@ end
 
 local Whitelist = {}
 local Connections = {}
+local CurrentKey = ""
+local KeyLoopActive = false
 local HubUnloaded = false
 local ActiveJumpHumanoid = nil
 local OriginalJumpPower = nil
@@ -384,6 +414,8 @@ local function RefreshMobileControls()
  end
 end
 
+local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+
 local NotifGui = Instance.new("ScreenGui")
 NotifGui.Name = "DVDRNotificationGUI"
 NotifGui.ResetOnSpawn = false
@@ -454,6 +486,25 @@ ShowNotification = function(messageText, subText)
  end)
 end
 
+local function SaveKeyLocally(key)
+ if writefile then
+ pcall(function() writefile(KEY_FILE, key) end)
+ end
+end
+
+local function LoadSavedKeyLocally()
+ if readfile and isfile then
+ local ok, exists = pcall(function() return isfile(CONFIG_FILE) end)
+ if ok then
+ local success, content = pcall(function() return readfile(KEY_FILE) end)
+ if success and content then
+ return content:gsub("%s+", "")
+ end
+ end
+ end
+ return ""
+end
+
 local function MakeDraggable(guiFrame, dragHandle)
  dragHandle = dragHandle or guiFrame
  local dragging, dragInput, dragStart, startPos
@@ -495,6 +546,26 @@ if PlayerGui:FindFirstChild("DVDRTargetGUI") then PlayerGui.DVDRTargetGUI:Destro
 if PlayerGui:FindFirstChild("DVDRWhitelistMenu") then PlayerGui.DVDRWhitelistMenu:Destroy() end
 if PlayerGui:FindFirstChild("DVDRCircleGUI") then PlayerGui.DVDRCircleGUI:Destroy() end
 if PlayerGui:FindFirstChild("DVDRMobileControls") then PlayerGui.DVDRMobileControls:Destroy() end
+
+local function GetHWID()
+    if type(gethwid) == "function" then
+        local ok, value = pcall(gethwid)
+        if ok and value and tostring(value) ~= "" then return tostring(value) end
+    end
+    local ok, value = pcall(function()
+        return game:GetService("RbxAnalyticsService"):GetClientId()
+    end)
+    if ok and value and tostring(value) ~= "" then return tostring(value) end
+    local executorName = "UnknownExecutor"
+    if type(getexecutorname) == "function" then
+        local nameOk, nameValue = pcall(getexecutorname)
+        if nameOk and nameValue and tostring(nameValue) ~= "" then executorName = tostring(nameValue) end
+    end
+    if LocalPlayer and LocalPlayer.UserId then
+        return executorName .. "_" .. tostring(LocalPlayer.UserId)
+    end
+    return nil
+end
 
 -- ============================================================
 -- FORMAS DEL FOV (círculo, hexágono, hexágono plano y estrella; todas regulares)
@@ -939,6 +1010,7 @@ end
 local function UnloadScript(reason)
  if HubUnloaded then return end
  HubUnloaded = true
+ KeyLoopActive = false
  Settings.Aimbot_Enabled = false
  Settings.ESP_Enabled = false
  Settings.WeaponESP_Enabled = false
@@ -991,6 +1063,145 @@ local function UnloadScript(reason)
  end
  warn("🔒 DVDR´s HUB: Script desactivado. Razón: " .. (reason or "Key revoked"))
 end
+
+-- Devuelve un tercer valor: "valid", "revoked" o "error".
+local function VerifyKeyInCloud(keyCode)
+ if not httpRequest then
+  return false, "Este ejecutor no permite solicitudes HTTP.", "error"
+ end
+ local currentHWID = GetHWID()
+ if not currentHWID or currentHWID == "UNKNOWN_HWID" then
+  return false, "Could not read the device ID.", "error"
+ end
+ local requestOk, response = pcall(function()
+  return httpRequest({
+   Url = WORKER_URL,
+   Method = "POST",
+   Headers = {
+    ["Content-Type"] = "application/json",
+    ["X-DVDR-Auth"] = AUTH_TOKEN
+   },
+   Body = HttpService:JSONEncode({key = tostring(keyCode), hwid = currentHWID})
+  })
+ end)
+ if not requestOk or type(response) ~= "table" or type(response.Body) ~= "string" then
+  return false, "Could not reach the key server.", "error"
+ end
+ local decodeOk, data = pcall(function() return HttpService:JSONDecode(response.Body) end)
+ if not decodeOk or type(data) ~= "table" then
+  return false, "Invalid server response.", "error"
+ end
+ if data.state == "valid" and data.success == true then
+  return true, data.message or "Key verificada correctamente.", "valid"
+ end
+ if data.state == "revoked" then
+  return false, data.message or "Key desactivada o no autorizada.", "revoked"
+ end
+ return false, data.message or "Could not confirm access.", "error"
+end
+
+local function StartKeyMonitoring(keyCode)
+ CurrentKey = keyCode
+ KeyLoopActive = true
+ task.spawn(function()
+  local consecutiveErrors = 0
+  while KeyLoopActive and not HubUnloaded do
+   task.wait(10)
+   if KeyLoopActive and not HubUnloaded then
+    local isActive, message, state = VerifyKeyInCloud(CurrentKey)
+    if state == "revoked" then
+     UnloadScript(message or "La key fue desactivada o eliminada en Supabase")
+     break
+    elseif state == "error" then
+     consecutiveErrors += 1
+     warn("DVDR HUB: no se pudo comprobar la key (" .. consecutiveErrors .. "/3): " .. tostring(message))
+     if consecutiveErrors >= 3 then
+      UnloadScript("Could not confirm access after 3 tries")
+      break
+     end
+    else
+     consecutiveErrors = 0
+    end
+   end
+  end
+ end)
+end
+
+-- VENTANA DE INGRESO DE KEY
+local KeyGui = Instance.new("ScreenGui")
+KeyGui.Name = "DVDRKeyGUI"
+KeyGui.ResetOnSpawn = false
+KeyGui.Parent = PlayerGui
+
+local KeyFrame = Instance.new("Frame")
+KeyFrame.Size = UDim2.new(0, 360, 0, 210)
+KeyFrame.Position = UDim2.new(0.5, -180, 0.5, -105)
+KeyFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+KeyFrame.BackgroundTransparency = 0.05
+KeyFrame.BorderSizePixel = 0
+KeyFrame.Parent = KeyGui
+if IsTouchDevice then local _s = Instance.new("UIScale") _s.Scale = 0.8 _s.Parent = KeyFrame end
+Instance.new("UICorner", KeyFrame).CornerRadius = UDim.new(0, 10)
+MakeDraggable(KeyFrame)
+
+local KeyStroke = Instance.new("UIStroke")
+KeyStroke.Color = Color3.fromRGB(205, 208, 214)
+KeyStroke.Transparency = 0.2
+KeyStroke.Thickness = 1.5
+KeyStroke.Parent = KeyFrame
+
+local KeyTitle = Instance.new("TextLabel")
+KeyTitle.Size = UDim2.new(1, 0, 0, 40)
+KeyTitle.Position = UDim2.new(0, 0, 0, 10)
+KeyTitle.BackgroundTransparency = 1
+KeyTitle.Text = "DVDR´s HUB\nKey System"
+KeyTitle.TextColor3 = Color3.fromRGB(245, 245, 247)
+KeyTitle.TextSize = 14
+KeyTitle.Font = Enum.Font.GothamBold
+KeyTitle.Parent = KeyFrame
+
+local KeyInput = Instance.new("TextBox")
+KeyInput.Size = UDim2.new(1, -40, 0, 38)
+KeyInput.Position = UDim2.new(0, 20, 0, 70)
+KeyInput.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
+KeyInput.BackgroundTransparency = 0.1
+KeyInput.TextColor3 = Color3.fromRGB(245, 245, 247)
+KeyInput.PlaceholderText = "Pega tu Key aqui..."
+KeyInput.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+KeyInput.TextSize = 11
+KeyInput.Font = Enum.Font.Gotham
+KeyInput.ClearTextOnFocus = false
+KeyInput.Text = LoadSavedKeyLocally()
+KeyInput.Parent = KeyFrame
+Instance.new("UICorner", KeyInput).CornerRadius = UDim.new(0, 12)
+
+local InputStroke = Instance.new("UIStroke")
+InputStroke.Color = Color3.fromRGB(205, 208, 214)
+InputStroke.Transparency = 0.7
+InputStroke.Thickness = 1
+InputStroke.Parent = KeyInput
+
+local StatusMsg = Instance.new("TextLabel")
+StatusMsg.Size = UDim2.new(1, -40, 0, 20)
+StatusMsg.Position = UDim2.new(0, 20, 0, 112)
+StatusMsg.BackgroundTransparency = 1
+StatusMsg.Text = ""
+StatusMsg.TextColor3 = Color3.fromRGB(205, 208, 214)
+StatusMsg.TextSize = 10
+StatusMsg.Font = Enum.Font.Gotham
+StatusMsg.Parent = KeyFrame
+
+local SubmitBtn = Instance.new("TextButton")
+SubmitBtn.Size = UDim2.new(1, -40, 0, 38)
+SubmitBtn.Position = UDim2.new(0, 20, 0, 140)
+SubmitBtn.BackgroundColor3 = Color3.fromRGB(150, 152, 160)
+SubmitBtn.BackgroundTransparency = 0.1
+SubmitBtn.TextColor3 = Color3.fromRGB(245, 245, 247)
+SubmitBtn.Text = "VERIFICAR KEY"
+SubmitBtn.TextSize = 11
+SubmitBtn.Font = Enum.Font.GothamBold
+SubmitBtn.Parent = KeyFrame
+Instance.new("UICorner", SubmitBtn).CornerRadius = UDim.new(0, 12)
 
 -- SCRIPT PRINCIPAL
 -- ============================================================
@@ -1107,7 +1318,7 @@ local function BuildWeaponToolCache()
  if WeaponCacheBuilt then return end
  WeaponCacheBuilt = true
  local count = 0
- local sources = {game:GetService("ReplicatedStorage"), game:GetService("StarterPack")}
+ local sources = {game:GetService("ReplicatedStorage"), game:GetService("StarterPack"), game:GetService("Lighting"), game:GetService("ReplicatedFirst")}
  for _, source in pairs(sources) do
   for _, tool in pairs(source:GetDescendants()) do
    if tool:IsA("Tool") and not tonumber(tool.Name) then
@@ -1299,31 +1510,175 @@ local WeaponImageIds = {
  huntingrifle = "106303221878107", pupleshovel = "139304148029652", purpleshovel = "139304148029652",
  epicshovel = "139304148029652", m24 = "109068962002337", machete = "102198628199668", switchblade = "117644369825651",
 }
+
+-- Nombres alternativos (minúsculas, sin espacios ni símbolos) -> arma de WeaponImageIds.
+local WeaponImageAliases = {
+ -- bate de metal
+ batedemetal = "metalbat", batemetal = "metalbat", batemetalico = "metalbat", batedealuminio = "metalbat",
+ aluminumbat = "metalbat", aluminiumbat = "metalbat", baseballbat = "metalbat", steelbat = "metalbat", ironbat = "metalbat",
+ batebeisbol = "metalbat",
+ -- bate con alambre
+ batedealambre = "barbedbat", batealambre = "barbedbat", barbedwirebat = "barbedbat", wirebat = "barbedbat", spikedbat = "barbedbat",
+ -- saffnow (escopeta recortada) y variantes
+ safnow = "saffnow", saffnowv2 = "saffnow", sawedoff = "saffnow", sawnoff = "saffnow", sawedoffshotgun = "saffnow",
+ sawnoffshotgun = "saffnow", saf = "saffnow", saff = "saffnow", safnoww = "saffnow",
+ -- otras
+ remingtonshotgun = "remington", pumpshotgun = "remington", pumpaction = "remington",
+ cuchillotactico = "tacticalknife", cuchillo = "tacticalknife", navaja = "switchblade", cuchillocarnicero = "butcherknife",
+ hachatactica = "tacticalaxe", hacha = "axe", hachadecombate = "combataxe", palatactica = "tacticalshovel", pala = "tacticalshovel",
+ sarten = "fryingpan", llave = "wrench", llaveinglesa = "wrench", martillo = "sledgehammer", mazo = "sledgehammer",
+ ballesta = "crossbow", escopeta = "doublebarrel", doublebarrelshotgun = "doublebarrel", rifledecaza = "huntingrifle",
+ sniper = "m24", machete = "machete", revolver = "anaconda", lanzacalabazas = "pumpkinlauncher",
+ ak = "ak47", ak74 = "ak47", akm = "ak47", mp = "mp5", g36 = "g3",
+}
+
+-- Palabras sueltas: si el nombre las contiene, se usa esa arma (último recurso antes de rendirse).
+local WeaponImageKeywords = {
+ {"barbed", "barbedbat"}, {"alambre", "barbedbat"}, {"spiked", "barbedbat"},
+ {"bat", "metalbat"}, {"bate", "metalbat"},
+ {"combataxe", "combataxe"}, {"axe", "axe"}, {"hacha", "axe"},
+ {"butcher", "butcherknife"}, {"switchblade", "switchblade"}, {"knife", "tacticalknife"}, {"cuchillo", "tacticalknife"},
+ {"shovel", "tacticalshovel"}, {"pala", "tacticalshovel"},
+ {"pan", "fryingpan"}, {"skillet", "fryingpan"},
+ {"saw", "saffnow"}, {"sawed", "saffnow"}, {"sawn", "saffnow"}, {"saff", "saffnow"},
+ {"shotgun", "doublebarrel"}, {"escopeta", "doublebarrel"},
+ {"sniper", "m24"}, {"rifle", "huntingrifle"},
+ {"pistol", "p226"}, {"pistola", "p226"}, {"handgun", "p226"}, {"glock", "p226"},
+ {"smg", "mp5"}, {"submachine", "mp5"},
+ {"lmg", "m249"}, {"machinegun", "m249"}, {"ametralladora", "m249"},
+ {"hammer", "sledgehammer"}, {"martillo", "sledgehammer"},
+ {"bow", "crossbow"}, {"crossbow", "crossbow"}, {"sword", "machete"}, {"espada", "machete"},
+ {"launcher", "pumpkinlauncher"}, {"revolver", "anaconda"}, {"wrench", "wrench"}, {"llave", "wrench"},
+}
+
 local WeaponImageKeysByLength = {}
 for k in pairs(WeaponImageIds) do WeaponImageKeysByLength[#WeaponImageKeysByLength + 1] = k end
+for k in pairs(WeaponImageAliases) do WeaponImageKeysByLength[#WeaponImageKeysByLength + 1] = k end
 table.sort(WeaponImageKeysByLength, function(a, b) return #a > #b end)
 local WeaponImageSize = IsTouchDevice and 24 or 30 -- pequeñas pero se alcanzan a ver
+local WeaponImageNameCache = {}   -- nombre normalizado -> id (o false si no se encontró), para no repetir la búsqueda
+local WeaponImageWarned = {}
+local WeaponImageLast = setmetatable({}, {__mode = "k"}) -- [Player] = {id, t}
+local WeaponImageIcons = setmetatable({}, {__mode = "k"}) -- [ImageLabel] = Frame del filtro arcoíris
+
+local function WImgResolveKey(k)
+ return WeaponImageIds[k] or (WeaponImageAliases[k] and WeaponImageIds[WeaponImageAliases[k]]) or nil
+end
+
+local function WImgLevenshtein(a, b)
+ local la, lb = #a, #b
+ if math.abs(la - lb) > 3 then return 99 end
+ local prev, cur = {}, {}
+ for j = 0, lb do prev[j] = j end
+ for i = 1, la do
+  cur[0] = i
+  for j = 1, lb do
+   local cost = (a:byte(i) == b:byte(j)) and 0 or 1
+   cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+  end
+  prev, cur = cur, prev
+ end
+ return prev[lb]
+end
+
+-- Busca el id de imagen para UN nombre (cualquier forma: "Metal Bat", "SAFFNOW [Epic]", "AK-47 Gold"...)
+local function WImgFindByName(rawName, loose)
+ local raw = tostring(rawName or "")
+ local full = raw:lower():gsub("[^%w]", "")
+ if full == "" or tonumber(full) then return nil end
+ local cacheKey = full .. (loose and "#L" or "#S")
+ local cached = WeaponImageNameCache[cacheKey]
+ if cached ~= nil then return cached or nil end
+
+ local found = WImgResolveKey(full)
+
+ -- palabras sueltas del nombre (separa por símbolos/espacios y por mayúsculas: "MetalBat" -> metal, bat)
+ local tokens = {}
+ if not found then
+  local spaced = raw:gsub("(%l)(%u)", "%1 %2"):lower()
+  for w in spaced:gmatch("%w+") do tokens[#tokens + 1] = w end
+ end
+
+ -- 1) el nombre CONTIENE una clave larga (>=5) o EMPIEZA/TERMINA con una corta, o una palabra es igual a ella
+ if not found then
+  for _, k in ipairs(WeaponImageKeysByLength) do
+   if #k >= 5 then
+    if full:find(k, 1, true) then found = WImgResolveKey(k) break end
+   else
+    local hit = #k >= 3 and ((full:sub(1, #k) == k) or (full:sub(-#k) == k))
+    if not hit then for _, w in ipairs(tokens) do if w == k then hit = true break end end end
+    if hit then found = WImgResolveKey(k) break end
+   end
+  end
+ end
+
+ -- 2) palabras clave sueltas (bat, knife, shovel, shotgun...) SOLO si el item es un arma con rareza
+ if not found and loose then
+  for _, pair in ipairs(WeaponImageKeywords) do
+   local kw = pair[1]
+   local hit = false
+   for _, w in ipairs(tokens) do if w == kw then hit = true break end end
+   if not hit and #kw >= 5 and full:find(kw, 1, true) then hit = true end
+   if hit then found = WeaponImageIds[pair[2]] break end
+  end
+ end
+
+ -- 3) parecido por letras (errores de ortografía) SOLO si el item es un arma con rareza
+ if not found and loose then
+  local bestKey, bestDist = nil, 99
+  local candidates = { full }
+  for _, w in ipairs(tokens) do candidates[#candidates + 1] = w end
+  for _, cand in ipairs(candidates) do
+   if #cand >= 4 then
+    for _, k in ipairs(WeaponImageKeysByLength) do
+     if #k >= 4 then
+      local d = WImgLevenshtein(cand, k)
+      local limit = (#k >= 8) and 3 or ((#k >= 5) and 2 or 1)
+      if d <= limit and d < bestDist then bestDist = d bestKey = k end
+     end
+    end
+   end
+  end
+  if bestKey then found = WImgResolveKey(bestKey) end
+ end
+
+ WeaponImageNameCache[cacheKey] = found or false
+ return found
+end
 
 local function WeaponImageIdFor(tool)
- local names = { tool.Name }
- if tonumber(tool.Name) then
+ local names = {}
+ local mesh
+ do
   local handle = tool:FindFirstChild("Handle")
-  local mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
-  if mesh and WeaponToolNamesCache[mesh.MeshId] then names[1] = WeaponToolNamesCache[mesh.MeshId] end
+  mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
  end
- for _, attr in ipairs({"DisplayName", "WeaponName", "ItemName"}) do
-  local v = tool:GetAttribute(attr)
-  if type(v) == "string" then names[#names + 1] = v end
+ if tonumber(tool.Name) then
+  -- armas cuyo nombre es un número: se resuelven por la malla
+  if mesh and WeaponToolNamesCache[mesh.MeshId] then names[#names + 1] = WeaponToolNamesCache[mesh.MeshId] end
+ else
+  names[#names + 1] = tool.Name
+  -- aprende: esta malla pertenece a esta arma (sirve para otras armas con nombre numérico)
+  if mesh and mesh.MeshId ~= "" and not WeaponToolNamesCache[mesh.MeshId] then WeaponToolNamesCache[mesh.MeshId] = tool.Name end
  end
- for _, nm in ipairs(names) do
-  local key = (tostring(nm):lower():gsub("[^%w]", ""))
-  if WeaponImageIds[key] then return WeaponImageIds[key] end
- end
- for _, nm in ipairs(names) do
-  local key = (tostring(nm):lower():gsub("[^%w]", ""))
-  for _, k in ipairs(WeaponImageKeysByLength) do
-   if #k >= 5 and key:find(k, 1, true) then return WeaponImageIds[k] end
+ pcall(function()
+  for _, attr in ipairs({"DisplayName", "WeaponName", "ItemName"}) do
+   local v = tool:GetAttribute(attr)
+   if type(v) == "string" and #v < 40 then names[#names + 1] = v end
   end
+ end)
+ local lname = tool.Name:lower()
+ if lname:find("fist") or lname:find("puño") or lname == "hands" or lname:find("phone") or lname:find("keys") then return nil end
+ local loose = (tool:GetAttribute("RarityName") ~= nil) or (tool:GetAttribute("Rarity") ~= nil)
+ for _, nm in ipairs(names) do
+  local id = WImgFindByName(nm, loose)
+  if id then return id end
+ end
+ -- no se encontró: avisa UNA vez en consola con el nombre para poder agregarlo
+ local label = tool.Name
+ if loose and not WeaponImageWarned[label] then
+  WeaponImageWarned[label] = true
+  warn("[DVDR] Weapon Image ESP: no hay imagen para '" .. label .. "'. Agrégala en WeaponImageIds o WeaponImageAliases.")
  end
  return nil
 end
@@ -1345,7 +1700,21 @@ local function GetWeaponImageTag(head)
  icon.BackgroundTransparency = 1
  icon.ScaleType = Enum.ScaleType.Fit
  icon.Image = ""
+ icon.ZIndex = 1
  icon.Parent = tag
+ -- Filtro arcoíris leve POR ENCIMA de la imagen (disimula lo borroso). Su color lo cambia el bucle de abajo.
+ local filter = Instance.new("Frame")
+ filter.Name = "RainbowFilter"
+ filter.Size = UDim2.new(1, 0, 1, 0)
+ filter.BackgroundColor3 = Color3.new(1, 1, 1)
+ filter.BackgroundTransparency = 0.82
+ filter.BorderSizePixel = 0
+ filter.ZIndex = 2
+ filter.Parent = tag
+ local fc = Instance.new("UICorner")
+ fc.CornerRadius = UDim.new(0, 6)
+ fc.Parent = filter
+ WeaponImageIcons[icon] = filter
  return tag
 end
 
@@ -1368,6 +1737,16 @@ local function UpdateWeaponImage(player)
  end
  local tool = char:FindFirstChildOfClass("Tool")
  local id = tool and WeaponImageIdFor(tool)
+ if id then
+  WeaponImageLast[player] = {id = id, t = os.clock()}
+ else
+  local last = WeaponImageLast[player]
+  if last and tool == nil and (os.clock() - last.t) < 1.5 then
+   id = last.id -- se acaba de guardar/cambiar: mantiene la imagen un momento
+  else
+   WeaponImageLast[player] = nil
+  end
+ end
  if not id then
   local old = head:FindFirstChild("DVDR_WeaponImg")
   if old then old.Enabled = false end
@@ -1381,6 +1760,24 @@ local function UpdateWeaponImage(player)
 end
 
 local function StartWeaponImageESP()
+ -- Bucle del filtro arcoíris: cambia de color seguido (tinte leve a la imagen + capa transparente encima)
+ task.spawn(function()
+  while not HubUnloaded do
+   if Settings.WeaponImageESP_Enabled and next(WeaponImageIcons) ~= nil then
+    local col = Color3.fromHSV((os.clock() * 0.25) % 1, 0.9, 1)
+    local tint = Color3.new(1, 1, 1):Lerp(col, 0.35)
+    for icon, filter in pairs(WeaponImageIcons) do
+     if icon.Parent and filter.Parent then
+      icon.ImageColor3 = tint
+      filter.BackgroundColor3 = col
+     else
+      WeaponImageIcons[icon] = nil
+     end
+    end
+   end
+   task.wait(0.05)
+  end
+ end)
  task.spawn(function()
   local wasEnabled = false
   while not HubUnloaded do
@@ -1706,9 +2103,10 @@ end
 
 local function StartMainScript()
  Camera = workspace.CurrentCamera or Camera
+ KeyGui:Destroy()
  IntroActive = true
 
- ShowNotification("TEST BUILD", "No key required. Initializing...")
+ ShowNotification("ACCESS GRANTED", "Key verified successfully. Initializing...")
 
  local introDone = false
  task.spawn(function()
@@ -3879,6 +4277,7 @@ local function StartMainScript()
  local function LoadESPTab()
  local c = CreateContainer()
 
+ local weaponImgBtn, RefreshWeaponBtns
  local weaponEspBtn = Instance.new("TextButton")
  weaponEspBtn.Size = UDim2.new(1, 0, 0, 34)
  weaponEspBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
@@ -3892,12 +4291,11 @@ local function StartMainScript()
 
  weaponEspBtn.MouseButton1Click:Connect(function()
  Settings.WeaponESP_Enabled = not Settings.WeaponESP_Enabled
- weaponEspBtn.TextColor3 = Settings.WeaponESP_Enabled and Color3.fromRGB(205, 208, 214) or Color3.fromRGB(140, 142, 150)
- weaponEspBtn.Text = "Weapon ESP: " .. (Settings.WeaponESP_Enabled and "ON" or "OFF")
+ RefreshWeaponBtns()
  ShowNotification("WEAPON ESP", Settings.WeaponESP_Enabled and "Player weapons visible." or "Player weapons hidden.")
  end)
 
- local weaponImgBtn = Instance.new("TextButton")
+ weaponImgBtn = Instance.new("TextButton")
  weaponImgBtn.Size = UDim2.new(1, 0, 0, 34)
  weaponImgBtn.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
  weaponImgBtn.BackgroundTransparency = 0.05
@@ -3910,10 +4308,18 @@ local function StartMainScript()
 
  weaponImgBtn.MouseButton1Click:Connect(function()
  Settings.WeaponImageESP_Enabled = not Settings.WeaponImageESP_Enabled
- weaponImgBtn.TextColor3 = Settings.WeaponImageESP_Enabled and Color3.fromRGB(205, 208, 214) or Color3.fromRGB(140, 142, 150)
- weaponImgBtn.Text = "Weapon Image ESP: " .. (Settings.WeaponImageESP_Enabled and "ON" or "OFF")
+ RefreshWeaponBtns()
  ShowNotification("WEAPON IMAGE ESP", Settings.WeaponImageESP_Enabled and "Weapon pictures shown above players." or "Weapon pictures hidden.")
  end)
+
+ RefreshWeaponBtns = function()
+ local on, off = Color3.fromRGB(205, 208, 214), Color3.fromRGB(140, 142, 150)
+ weaponEspBtn.TextColor3 = Settings.WeaponESP_Enabled and on or off
+ weaponEspBtn.Text = "Weapon ESP: " .. (Settings.WeaponESP_Enabled and "ON" or "OFF")
+ weaponImgBtn.TextColor3 = Settings.WeaponImageESP_Enabled and on or off
+ weaponImgBtn.Text = "Weapon Image ESP: " .. (Settings.WeaponImageESP_Enabled and "ON" or "OFF")
+ end
+ RefreshWeaponBtns()
 
  local espToggleBtn = Instance.new("TextButton")
  espToggleBtn.Size = UDim2.new(1, 0, 0, 34)
@@ -5937,4 +6343,61 @@ local function StartMainScript()
  end))
 end
 
-StartMainScript()
+local function HandleKeySubmission()
+ local userKey = KeyInput.Text:gsub("%s+", "")
+ if userKey == "" then
+ StatusMsg.Text = "⚠️ Enter a valid key."
+ return
+ end
+
+ StatusMsg.TextColor3 = Color3.fromRGB(255, 196, 92)
+ StatusMsg.Text = "Checking key..."
+
+ local isValid, message, state = VerifyKeyInCloud(userKey)
+
+ if isValid then
+ StatusMsg.TextColor3 = Color3.fromRGB(205, 208, 214)
+ StatusMsg.Text = message or "✅ Key valid!"
+ SaveKeyLocally(userKey)
+ task.wait(1)
+ StartKeyMonitoring(userKey)
+ StartMainScript()
+ else
+ StatusMsg.TextColor3 = Color3.fromRGB(205, 208, 214)
+ StatusMsg.Text = message or "❌ Invalid or disabled key."
+ end
+end
+
+SubmitBtn.MouseButton1Click:Connect(HandleKeySubmission)
+
+KeyInput.FocusLost:Connect(function(enterPressed)
+ if enterPressed then
+ HandleKeySubmission()
+ end
+end)
+
+-- Si el cargador externo ya validó una key, reutilizarla y arrancar sin mostrar una segunda ventana.
+local externallySuppliedKey = nil
+if type(getgenv) == "function" then
+    pcall(function()
+        local shared = getgenv()
+        if type(shared) == "table" and type(shared.DVDR_USER_KEY) == "string" then
+            externallySuppliedKey = shared.DVDR_USER_KEY:gsub("%s+", "")
+        end
+    end)
+end
+
+if externallySuppliedKey and externallySuppliedKey ~= "" then
+    task.spawn(function()
+        local isValid, message, state = VerifyKeyInCloud(externallySuppliedKey)
+        if isValid then
+            SaveKeyLocally(externallySuppliedKey)
+            StartKeyMonitoring(externallySuppliedKey)
+            StartMainScript()
+        else
+            UnloadScript(message or (state == "revoked" and "Key revoked." or "Could not check the key."))
+        end
+    end)
+else
+    print("DVDR´s HUB: Interfaz y sistema listos. Esperando verificación de key...")
+end
