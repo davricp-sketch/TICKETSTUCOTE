@@ -1304,6 +1304,8 @@ _G.DVDR_LIVE = {
  KEY = "DVDR_LiveDa0Uu0aaaDQGeQlDmt3iygn9zOHAxdxQzx41HslBZzIDm2311_Amoamarlen", -- tu clave (la misma que HUB_KEY en Cloudflare)
  SHARE = true, -- false = no reporta nada (la pestaña Live Items sigue funcionando)
  MIN_RANK = 1, -- 1 gris, 2 verde, 3 azul, 4 morado, 5 amarillo (reporta de esa rareza para arriba)
+ GAME_ID = 6765805766, -- solo reporta si estás en Block Spin (ID del juego). 0 = cualquier juego
+ PLACE_ID = 104715542330896, -- la lista solo muestra servers de este lugar de Block Spin. 0 = todos
 }
 task.spawn(function()
  local CFG = _G.DVDR_LIVE
@@ -1315,7 +1317,7 @@ task.spawn(function()
  local lastSent = {} -- [arma] = os.clock() del último envío
  while not HubUnloaded do
   task.wait(20)
-  if LIVE_SHARE and game.JobId ~= "" and game.PrivateServerId == "" then
+  if LIVE_SHARE and game.JobId ~= "" and game.PrivateServerId == "" and ((CFG.GAME_ID or 0) == 0 or game.GameId == CFG.GAME_ID) then
    local infos = {}
    -- 1) Armas de TU personaje (la equipada y las de la mochila). Se reportan aunque el Weapon ESP esté apagado.
    local myTools = {}
@@ -5283,6 +5285,13 @@ local function StartMainScript()
      status.Text = "No se pudo leer la lista. Revisa tu internet o la dirección del Worker."
      return
     end
+    if (cfg.PLACE_ID or 0) ~= 0 then
+     local onlyHere = {}
+     for _, it in ipairs(items) do
+      if tonumber(it.placeId) == cfg.PLACE_ID then table.insert(onlyHere, it) end
+     end
+     items = onlyHere
+    end
     table.sort(items, function(a, b)
      if (a.rank or 0) ~= (b.rank or 0) then return (a.rank or 0) > (b.rank or 0) end
      return (a.t or 0) > (b.t or 0)
@@ -5365,6 +5374,45 @@ local function StartMainScript()
  CreateTabButton("Live Items", PK.LoadLiveTab, 11)
 
  PK.Skinned(LoadGeneralTab)()
+
+ -- ============ SONIDOS DEL MENÚ: suena al darle clic a cualquier botón ============
+ -- Enabled = false los apaga | Volume va de 0 a 1 | Los sonidos son del propio cliente de Roblox (rbxasset://), no hay que subir nada.
+ -- Los botones "Algo: ON" / "Algo: OFF" suenan con On / Off; los demás botones suenan con Click.
+ _G.DVDR_SOUND = _G.DVDR_SOUND or {
+  Enabled = true,
+  Volume = 0.5,
+  Click = "rbxasset://sounds/button.wav",
+  On = "rbxasset://sounds/switch.wav",
+  Off = "rbxasset://sounds/switch.wav",
+ }
+ PK.PlaySound = function(id)
+  local S = _G.DVDR_SOUND
+  if not S or not S.Enabled or not id or id == "" then return end
+  pcall(function()
+   local snd = Instance.new("Sound")
+   snd.SoundId = id
+   snd.Volume = S.Volume or 0.5
+   snd.Parent = MenuFrame
+   snd:Play()
+   game:GetService("Debris"):AddItem(snd, 5)
+  end)
+ end
+ PK.HookSound = function(b)
+  if not b:IsA("GuiButton") or b:GetAttribute("SoundHooked") then return end
+  b:SetAttribute("SoundHooked", true)
+  b.MouseButton1Click:Connect(function()
+   task.delay(0.03, function() -- espera un instante para leer si quedó en ON u OFF
+    local S = _G.DVDR_SOUND
+    if not S then return end
+    local txt = b:IsA("TextButton") and b.Text or ""
+    if txt:match(":%s*ON$") then PK.PlaySound(S.On)
+    elseif txt:match(":%s*OFF$") then PK.PlaySound(S.Off)
+    else PK.PlaySound(S.Click) end
+   end)
+  end)
+ end
+ for _, d in ipairs(MenuFrame:GetDescendants()) do PK.HookSound(d) end
+ table.insert(Connections, MenuFrame.DescendantAdded:Connect(PK.HookSound))
 
  local menuOpened = false
  PK.ToggleMenu = function()
