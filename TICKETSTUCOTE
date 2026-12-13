@@ -1297,7 +1297,7 @@ end
 -- LIVE ITEMS (reporte): manda a tu lista en internet el arma + el ID del server donde la ve el Weapon ESP.
 -- Solo manda: nombre del arma, rareza, ID del server y PlaceId. NUNCA nombres de usuario.
 -- Rellena LIVE_URL (dirección de tu Worker) y LIVE_KEY (la misma que HUB_KEY del Worker).
--- Si alguno está vacío, este bloque no hace nada. Solo reporta mientras el Weapon ESP esté prendido.
+-- Si alguno está vacío, este bloque no hace nada. Reporta tus propias armas siempre, y las de los demás solo con el Weapon ESP prendido.
 -- ============================================================
 _G.DVDR_LIVE = {
  URL = "https://dvdr-live.davricp.workers.dev", -- dirección de tu Worker (sin / al final)
@@ -1315,29 +1315,53 @@ task.spawn(function()
  local lastSent = {} -- [arma] = os.clock() del último envío
  while not HubUnloaded do
   task.wait(20)
-  if LIVE_SHARE and Settings.WeaponESP_Enabled and game.JobId ~= "" and game.PrivateServerId == "" then
+  if LIVE_SHARE and game.JobId ~= "" and game.PrivateServerId == "" then
+   local infos = {}
+   -- 1) Armas de TU personaje (la equipada y las de la mochila). Se reportan aunque el Weapon ESP esté apagado.
+   local myTools = {}
+   local myChar = LocalPlayer.Character
+   if myChar then
+    for _, v in ipairs(myChar:GetChildren()) do
+     if v:IsA("Tool") then table.insert(myTools, v) end
+    end
+   end
+   local myBp = LocalPlayer:FindFirstChildOfClass("Backpack")
+   if myBp then
+    for _, v in ipairs(myBp:GetChildren()) do
+     if v:IsA("Tool") then table.insert(myTools, v) end
+    end
+   end
+   for _, t in ipairs(myTools) do
+    local okI, info = pcall(GetWeaponInfo, t)
+    if okI and info then table.insert(infos, info) end
+   end
+   -- 2) Armas de los demás jugadores (las que ya detectó el Weapon ESP; requiere el ESP de armas prendido)
+   if Settings.WeaponESP_Enabled then
+    for plr, list in pairs(WeaponToolNamesCache.__list) do
+     if typeof(plr) == "Instance" and plr.Parent and type(list) == "table" then
+      for _, info in ipairs(list) do table.insert(infos, info) end
+     end
+    end
+   end
+   table.sort(infos, function(a, b) return (a.Rank or 0) > (b.Rank or 0) end) -- primero las de mayor rareza (máx. 5 por vuelta)
    local sentNow = 0
    local seen = {}
-   for plr, list in pairs(WeaponToolNamesCache.__list) do
-    if typeof(plr) == "Instance" and plr.Parent and type(list) == "table" then
-     for _, info in ipairs(list) do
-      local name = info.Text
-      if sentNow < 5 and name and not seen[name] and not tonumber(name) and (info.Rank or 0) >= LIVE_MIN_RANK
-         and (os.clock() - (lastSent[name] or -1e9)) > 240 then
-       seen[name] = true
-       local ok, res = pcall(function()
-        return req({
-         Url = LIVE_URL .. "/report",
-         Method = "POST",
-         Headers = {["Content-Type"] = "application/json"},
-         Body = HttpService:JSONEncode({key = LIVE_KEY, weapon = name, rank = info.Rank, jobId = game.JobId, placeId = game.PlaceId}),
-        })
-       end)
-       if ok and res and (res.StatusCode == 200 or res.Success) then
-        lastSent[name] = os.clock()
-        sentNow = sentNow + 1
-       end
-      end
+   for _, info in ipairs(infos) do
+    local name = info.Text
+    if sentNow < 5 and name and not seen[name] and not tonumber(name) and (info.Rank or 0) >= LIVE_MIN_RANK
+       and (os.clock() - (lastSent[name] or -1e9)) > 240 then
+     seen[name] = true
+     local ok, res = pcall(function()
+      return req({
+       Url = LIVE_URL .. "/report",
+       Method = "POST",
+       Headers = {["Content-Type"] = "application/json"},
+       Body = HttpService:JSONEncode({key = LIVE_KEY, weapon = name, rank = info.Rank, jobId = game.JobId, placeId = game.PlaceId}),
+      })
+     end)
+     if ok and res and (res.StatusCode == 200 or res.Success) then
+      lastSent[name] = os.clock()
+      sentNow = sentNow + 1
      end
     end
    end
